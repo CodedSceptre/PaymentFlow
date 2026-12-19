@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { getReport } from "../services/api";
 import { getReportCsvUrl } from "../services/api";
 import { getErrorMessage } from "../utils/errorMessages";
@@ -10,7 +10,69 @@ import {
 import PageHero, { StatCard } from "./PageHero";
 import { StandaloneEmptyState } from "./EmptyState";
 import { useTranslation } from "react-i18next";
-import { formatTimestamp, DISPLAY_MODE } from "../utils/dateTime";
+import { formatTimestamp, formatRelative, DISPLAY_MODE, getBrowserTimeZone } from "../utils/dateTime";
+import TimestampDisplay from "./TimestampDisplay";
+
+// IANA timezone options for the session display control.
+const COMMON_TIMEZONES = [
+  { label: "UTC",                    value: "UTC" },
+  { label: "Africa/Lagos (WAT)",     value: "Africa/Lagos" },
+  { label: "Africa/Nairobi (EAT)",   value: "Africa/Nairobi" },
+  { label: "Africa/Accra (GMT)",     value: "Africa/Accra" },
+  { label: "Europe/London (GMT/BST)",value: "Europe/London" },
+  { label: "Europe/Paris (CET/CEST)",value: "Europe/Paris" },
+  { label: "America/New_York (ET)",  value: "America/New_York" },
+  { label: "America/Chicago (CT)",   value: "America/Chicago" },
+  { label: "America/Los_Angeles (PT)", value: "America/Los_Angeles" },
+  { label: "Asia/Dubai (GST)",       value: "Asia/Dubai" },
+  { label: "Asia/Singapore (SGT)",   value: "Asia/Singapore" },
+  { label: "Asia/Tokyo (JST)",       value: "Asia/Tokyo" },
+  { label: "Australia/Sydney (AEST)",value: "Australia/Sydney" },
+];
+
+const SESSION_TZ_KEY = "report_display_timezone";
+
+/** Persist the selected timezone in sessionStorage. */
+function saveSessionTimezone(tz) {
+  try { sessionStorage.setItem(SESSION_TZ_KEY, tz); } catch (_) {}
+}
+
+/** Retrieve the persisted timezone, falling back to browser default. */
+function loadSessionTimezone() {
+  try {
+    return sessionStorage.getItem(SESSION_TZ_KEY) || getBrowserTimeZone();
+  } catch (_) {
+    return getBrowserTimeZone();
+  }
+}
+
+/**
+ * Render an absolute timestamp with a timezone label.
+ * When `isoString` is provided alongside a relative representation, shows the
+ * absolute value as a tooltip on hover (title attribute) so finance staff can
+ * always retrieve the precise wall-clock time.
+ */
+function LabeledTimestamp({ iso, timezone, relative = false }) {
+  const { t } = useTranslation();
+  const absResult = formatTimestamp(iso, { mode: DISPLAY_MODE.LOCAL, timeZone: timezone });
+  const absText   = absResult.iso
+    ? `${absResult.formatted}${absResult.label ? " " + absResult.label : ""}`
+    : "—";
+
+  if (relative && absResult.iso) {
+    const relText = formatRelative(iso, t);
+    return (
+      <span title={absText} style={{ cursor: "help", borderBottom: "1px dotted var(--text-muted)" }}>
+        {relText}
+      </span>
+    );
+  }
+  return (
+    <time dateTime={absResult.iso || undefined} title={absResult.iso ? undefined : undefined}>
+      {absText}
+    </time>
+  );
+}
 
 export default function ReportDownload() {
   const { t } = useTranslation();
@@ -25,6 +87,15 @@ export default function ReportDownload() {
   const [csvLoading, setCsvLoading] = useState(false);
   const [reportHistory, setReportHistory] = useState([]);
   const [showHistory, setShowHistory] = useState(false);
+
+  // #978 — session display timezone control with persisted default.
+  const [displayTimezone, setDisplayTimezone] = useState(() => loadSessionTimezone());
+
+  function handleTimezoneChange(e) {
+    const tz = e.target.value;
+    setDisplayTimezone(tz);
+    saveSessionTimezone(tz);
+  }
 
   useEffect(() => {
     loadReportHistory();
@@ -101,11 +172,13 @@ export default function ReportDownload() {
       const blob = await response.blob();
 
       // Prefer the server-supplied filename from Content-Disposition; fall
-      // back to a locally-derived name that includes the selected date range.
+      // back to a locally-derived name that includes the selected date range
+      // and display timezone so the filename is unambiguous.
+      const tzSuffix = displayTimezone.replace(/\//g, "-");
       const fallbackFilename =
         startDate && endDate
-          ? `report-${startDate}_to_${endDate}.csv`
-          : "report-all-time.csv";
+          ? `report-${startDate}_to_${endDate}_${tzSuffix}.csv`
+          : `report-all-time_${tzSuffix}.csv`;
       const filename = getServerFilename(response, fallbackFilename);
 
       // Create a temporary anchor element to trigger the browser download
@@ -212,6 +285,24 @@ export default function ReportDownload() {
                 <option value="pending">{t("status.payment.PENDING")}</option>
               </select>
             </div>
+            {/* #978 — Display timezone control with session-persisted default */}
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label" htmlFor="report-tz-select">
+                {t("reports.displayTimezone", "Display timezone")}
+              </label>
+              <select
+                id="report-tz-select"
+                className="form-input"
+                style={{ width: "auto" }}
+                value={displayTimezone}
+                onChange={handleTimezoneChange}
+                aria-label={t("reports.displayTimezone", "Display timezone")}
+              >
+                {COMMON_TIMEZONES.map(tz => (
+                  <option key={tz.value} value={tz.value}>{tz.label}</option>
+                ))}
+              </select>
+            </div>
             <button type="submit" disabled={loading} className="btn btn-primary" style={{ alignSelf: "flex-end" }}>
               {loading ? "Generating..." : t("reports.generateReport")}
             </button>
@@ -263,7 +354,8 @@ export default function ReportDownload() {
               {t("reports.period")} <strong>{report.period.startDate || t("reports.allTime")}</strong>
               {" → "}
               <strong>{report.period.endDate || t("reports.allTime")}</strong>
-              &nbsp;·&nbsp;{t("reports.generatedAt", { date: (() => { const r = formatTimestamp(report.generatedAt, { mode: DISPLAY_MODE.UTC }); return r.label ? `${r.formatted} ${r.label}` : r.formatted; })() })}
+              &nbsp;·&nbsp;{t("reports.generatedAt", { date: "" })}
+              <LabeledTimestamp iso={report.generatedAt} timezone={displayTimezone} />
             </p>
             <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
               <button
@@ -322,7 +414,7 @@ export default function ReportDownload() {
                     {reportHistory.map(entry => (
                       <tr key={entry.id}>
                         <td style={{ whiteSpace: "nowrap" }}>
-                          {(() => { const r = formatTimestamp(entry.timestamp, { mode: DISPLAY_MODE.UTC }); return r.label ? `${r.formatted} ${r.label}` : r.formatted; })()}
+                          <LabeledTimestamp iso={entry.timestamp} timezone={displayTimezone} />
                         </td>
                         <td>{entry.summary.totalAmount} XLM</td>
                         <td>{entry.summary.paymentCount}</td>
