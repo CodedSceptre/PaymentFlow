@@ -4,6 +4,7 @@ import { updateStudent } from "../services/api";
 import PaymentPlanForm from "./PaymentPlanForm";
 import { stripHtml } from "../utils/sanitizeInput";
 import { getErrorMessage } from "../utils/errorMessages";
+import { useFormValidation } from "../hooks/useFormValidation";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -19,7 +20,19 @@ export default function StudentForm({ student, onClose, onSave }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [fieldErrors, setFieldErrors] = useState({});
+
+  // Shared validation timing policy (#967): validate on blur, revalidate on
+  // input after first error, validate all on submit.
+  const {
+    fieldErrors,
+    isSubmitDisabled,
+    handleBlur,
+    handleChange: handleValidationChange,
+    handleSubmit: makeSubmitHandler,
+    errorSummaryRef,
+    firstErrorRef,
+    reset: resetValidation,
+  } = useFormValidation();
 
   useEffect(() => {
     if (student) {
@@ -33,31 +46,27 @@ export default function StudentForm({ student, onClose, onSave }) {
     }
   }, [student]);
 
-  function validate() {
-    const errs = {};
-    if (!formData.name.trim()) errs.name = t("studentForm.nameRequired");
-    if (formData.parentEmail.trim() && !EMAIL_RE.test(formData.parentEmail.trim())) {
-      errs.parentEmail = t("studentForm.parentEmailInvalid");
-    }
-    return errs;
+  // Per-field validators used by the shared timing policy.
+  const validateName = (v) =>
+    !v || !v.trim() ? t("studentForm.nameRequired") : null;
+  const validateEmail = (v) =>
+    v && v.trim() && !EMAIL_RE.test(v.trim()) ? t("studentForm.parentEmailInvalid") : null;
+
+  function validateAll() {
+    return {
+      name:        validateName(formData.name),
+      parentEmail: validateEmail(formData.parentEmail),
+    };
   }
 
-  async function handleSubmit(e) {
-    e.preventDefault();
+  const handleSubmit = makeSubmitHandler(validateAll, async () => {
     setError("");
     setSuccess("");
-
-    const validationErrors = validate();
-    if (Object.keys(validationErrors).length > 0) {
-      setFieldErrors(validationErrors);
-      return;
-    }
-    setFieldErrors({});
     setLoading(true);
-
     try {
       await updateStudent(student.studentId, formData);
       setSuccess(t("studentForm.updateSuccess"));
+      resetValidation();
       setTimeout(() => {
         if (onSave) onSave();
         if (onClose) onClose();
@@ -68,7 +77,7 @@ export default function StudentForm({ student, onClose, onSave }) {
     } finally {
       setLoading(false);
     }
-  }
+  });
 
   // Text fields get HTML tags stripped as the user types — defense-in-depth
   // against stored XSS via student name/class (issue #1391), on top of the
@@ -79,10 +88,17 @@ export default function StudentForm({ student, onClose, onSave }) {
     const { name, value, type, checked } = e.target;
     let nextValue = type === "checkbox" ? checked : value;
     if (TEXT_FIELDS.has(name)) nextValue = stripHtml(nextValue);
-    setFormData(prev => ({
-      ...prev,
-      [name]: nextValue,
-    }));
+    setFormData(prev => ({ ...prev, [name]: nextValue }));
+
+    // Revalidate on input if the field already has an error (#967).
+    const validator = name === "name" ? validateName : name === "parentEmail" ? validateEmail : null;
+    if (validator) handleValidationChange(name, nextValue, validator);
+  }
+
+  function handleFieldBlur(e) {
+    const { name, value } = e.target;
+    const validator = name === "name" ? validateName : name === "parentEmail" ? validateEmail : null;
+    if (validator) handleBlur(name, value, validator);
   }
 
   if (!student) return null;
@@ -123,6 +139,30 @@ export default function StudentForm({ student, onClose, onSave }) {
             fontSize: "0.875rem",
           }}>
             {error}
+          </div>
+        )}
+
+        {/* Error summary (#967): announces count and focuses first invalid field */}
+        {Object.values(fieldErrors).some(Boolean) && (
+          <div
+            ref={errorSummaryRef}
+            role="alert"
+            tabIndex={-1}
+            aria-live="assertive"
+            style={{
+              background: "#fef2f2",
+              border: "1px solid #fca5a5",
+              borderRadius: "6px",
+              padding: "0.75rem 1rem",
+              color: "#991b1b",
+              marginBottom: "1rem",
+              fontSize: "0.875rem",
+            }}
+          >
+            {t("studentForm.errorSummary", {
+              count: Object.values(fieldErrors).filter(Boolean).length,
+              defaultValue: `Please fix ${Object.values(fieldErrors).filter(Boolean).length} error(s) before saving.`,
+            })}
           </div>
         )}
 
@@ -179,11 +219,14 @@ export default function StudentForm({ student, onClose, onSave }) {
               {t("studentForm.name")}
             </label>
             <input
+              ref={fieldErrors.name ? firstErrorRef : null}
               type="text"
               name="name"
               value={formData.name}
               onChange={handleChange}
+              onBlur={handleFieldBlur}
               aria-invalid={!!fieldErrors.name}
+              aria-describedby={fieldErrors.name ? "err-name" : undefined}
               style={{
                 width: "100%",
                 padding: "0.75rem",
@@ -195,7 +238,7 @@ export default function StudentForm({ student, onClose, onSave }) {
               }}
             />
             {fieldErrors.name && (
-              <span role="alert" style={{ color: "#dc2626", fontSize: "0.78rem" }}>{fieldErrors.name}</span>
+              <span id="err-name" role="alert" style={{ color: "#dc2626", fontSize: "0.78rem" }}>{fieldErrors.name}</span>
             )}
           </div>
 
@@ -237,11 +280,14 @@ export default function StudentForm({ student, onClose, onSave }) {
               {t("studentForm.parentEmail")}
             </label>
             <input
+              ref={!fieldErrors.name && fieldErrors.parentEmail ? firstErrorRef : null}
               type="email"
               name="parentEmail"
               value={formData.parentEmail}
               onChange={handleChange}
+              onBlur={handleFieldBlur}
               aria-invalid={!!fieldErrors.parentEmail}
+              aria-describedby={fieldErrors.parentEmail ? "err-parentEmail" : undefined}
               style={{
                 width: "100%",
                 padding: "0.75rem",
@@ -253,7 +299,7 @@ export default function StudentForm({ student, onClose, onSave }) {
               }}
             />
             {fieldErrors.parentEmail && (
-              <span role="alert" style={{ color: "#dc2626", fontSize: "0.78rem" }}>{fieldErrors.parentEmail}</span>
+              <span id="err-parentEmail" role="alert" style={{ color: "#dc2626", fontSize: "0.78rem" }}>{fieldErrors.parentEmail}</span>
             )}
           </div>
 
@@ -355,16 +401,17 @@ export default function StudentForm({ student, onClose, onSave }) {
             </button>
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || isSubmitDisabled}
+              title={isSubmitDisabled ? t("studentForm.fixErrorsBeforeSaving", "Fix the errors above before saving") : undefined}
               style={{
                 padding: "0.75rem 1.5rem",
                 border: "none",
                 borderRadius: "6px",
                 background: "var(--accent)",
                 color: "white",
-                cursor: loading ? "default" : "pointer",
+                cursor: (loading || isSubmitDisabled) ? "default" : "pointer",
                 fontSize: "0.9rem",
-                opacity: loading ? 0.6 : 1,
+                opacity: (loading || isSubmitDisabled) ? 0.6 : 1,
               }}
             >
               {loading ? t("actions.savingEllipsis") : t("studentForm.saveChanges")}
